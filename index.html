@@ -21,6 +21,40 @@
       </div>
 
       <p class="interaction-hint">拖动旋转 · 滚轮缩放</p>
+
+      <section class="control-panel" aria-label="车窗控制面板">
+        <div class="window-control" data-window="frontLeft">
+          <div class="window-control__status">
+            <span class="window-control__label">主驾车窗</span>
+            <output id="front-left-status" class="window-status" aria-live="polite">已关闭</output>
+          </div>
+          <div class="button-group" aria-label="主驾车窗操作">
+            <button type="button" data-target="frontLeft" data-action="open">打开</button>
+            <button type="button" data-target="frontLeft" data-action="close">关闭</button>
+          </div>
+        </div>
+
+        <div class="control-panel__divider" aria-hidden="true"></div>
+
+        <div class="window-control" data-window="frontRight">
+          <div class="window-control__status">
+            <span class="window-control__label">副驾车窗</span>
+            <output id="front-right-status" class="window-status" aria-live="polite">已关闭</output>
+          </div>
+          <div class="button-group" aria-label="副驾车窗操作">
+            <button type="button" data-target="frontRight" data-action="open">打开</button>
+            <button type="button" data-target="frontRight" data-action="close">关闭</button>
+          </div>
+        </div>
+
+        <div class="control-panel__divider" aria-hidden="true"></div>
+
+        <div class="global-controls" aria-label="全局操作">
+          <button type="button" data-target="all" data-action="open">全部打开</button>
+          <button type="button" data-target="all" data-action="close">全部关闭</button>
+          <button type="button" id="reset-camera">重置视角</button>
+        </div>
+      </section>
     </main>
 
     <script>

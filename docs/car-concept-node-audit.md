@@ -120,3 +120,13 @@ BodyUnderside
 - 不增加车门、车窗、轮胎或灯组控制。
 - `nova-x.glb` 保留作为加载失败 fallback 和原四窗结构参考。
 
+## 主驾驶窗坐标复核
+
+- 车体长轴沿模型 `Z`，横向沿 `X`；`BodyDoorLWindow` 世界中心 `X=+0.835`，对应车辆左侧。
+- `BodyDoorRWindow` 世界中心 `X=-0.835`，对应车辆右侧。
+- 方向盘组件世界中心 `X=-0.002`，属于中央驾驶布局，模型本身不能证明左舵或右舵。
+- 当前项目面向中国左舵场景，明确把车辆左侧 `BodyDoorLWindow` 约定为主驾驶窗；这是项目约定，不伪称模型原生左舵。
+- 层级为 `BodyUnderside → BodyDoorLColor1 → BodyDoorLWindow`。
+- 车窗初始局部 position `[0,0,0]`、rotation `[0,0,0,1]`、scale `[1,1,1]`。
+- 父层级轴映射为：局部 `+X → 世界 +X`、局部 `+Y → 世界 -Z`、局部 `+Z → 世界 +Y`。
+- 因此玻璃下降使用局部 `-Z`，不得按经验修改局部Y。

@@ -17,9 +17,15 @@ interface SceneCallbacks {
 interface WindowBinding {
   glass: THREE.Object3D;
   closedPosition: THREE.Vector3;
-  openOffsetY: number;
-  hitZone: THREE.Mesh;
-  hoverSurface: THREE.Mesh;
+  openOffset: THREE.Vector3;
+  hitZone?: THREE.Mesh;
+  hoverSurface?: THREE.Mesh;
+}
+
+interface HighlightMaterialState {
+  material: THREE.MeshStandardMaterial;
+  emissive: THREE.Color;
+  emissiveIntensity: number;
 }
 
 const NODE_NAMES: Record<WindowId, string> = {
@@ -31,6 +37,10 @@ const NODE_NAMES: Record<WindowId, string> = {
 
 const PRIMARY_MODEL_URL = '/models/car-concept.glb';
 const FALLBACK_MODEL_URL = '/models/nova-x.glb';
+const DRIVER_WINDOW_ID: WindowId = 'frontLeft';
+const DRIVER_WINDOW_NODE = 'BodyDoorLWindow';
+const FRONT_RIGHT_WINDOW_ID: WindowId = 'frontRight';
+const FRONT_RIGHT_WINDOW_NODE = 'BodyDoorRWindow';
 
 const HIT_ZONE_CONFIG: Record<WindowId, { x: number; y: number; z: number; width: number }> = {
   frontLeft: { x: 0.64, y: 1.54, z: 1.06, width: 1.08 },
@@ -49,9 +59,11 @@ export class VehicleScene {
   private readonly pointer = new THREE.Vector2();
   private readonly bindings = new Map<WindowId, WindowBinding>();
   private readonly hitZones: THREE.Mesh[] = [];
+  private readonly directWindowMeshes: THREE.Mesh[] = [];
+  private readonly driverHighlightMaterials: HighlightMaterialState[] = [];
   private readonly modelRoot = new THREE.Group();
   private readonly resizeObserver: ResizeObserver;
-  private pointerStart: { x: number; y: number } | null = null;
+  private pointerStart: { x: number; y: number; windowId: WindowId | null } | null = null;
   private hoveredWindow: WindowId | null = null;
   private latestState: Readonly<WindowStateMap> | null = null;
   private frameCount = 0;
@@ -106,6 +118,8 @@ export class VehicleScene {
     try {
       const vehicle = await this.loadModel(loader, PRIMARY_MODEL_URL, 'car_concept_glb');
       this.prepareModel(vehicle);
+      this.bindDriverWindow(vehicle);
+      this.bindFrontRightWindow(vehicle);
       this.callbacks.onReady();
     } catch (primaryError) {
       console.error('[NOVA][GLTFLoader] primary onError triggered', primaryError);
@@ -135,8 +149,11 @@ export class VehicleScene {
   getWindowScreenPoint(id: WindowId): { x: number; y: number } | null {
     const binding = this.bindings.get(id);
     if (!binding) return null;
-    const world = new THREE.Vector3();
-    binding.hitZone.getWorldPosition(world);
+    const bounds = new THREE.Box3().setFromObject(binding.glass);
+    if (bounds.isEmpty()) return null;
+    const size = bounds.getSize(new THREE.Vector3());
+    const world = bounds.getCenter(new THREE.Vector3());
+    world.y = bounds.max.y - size.y * 0.14;
     world.project(this.camera);
     const rect = this.renderer.domElement.getBoundingClientRect();
     return {
@@ -306,11 +323,89 @@ export class VehicleScene {
       this.bindings.set(id, {
         glass,
         closedPosition: glass.position.clone(),
-        openOffsetY: Number(glass.userData.openOffsetY ?? -0.72),
+        openOffset: new THREE.Vector3(0, Number(glass.userData.openOffsetY ?? -0.72), 0),
         hitZone,
         hoverSurface,
       });
     }
+  }
+
+  private bindDriverWindow(vehicle: THREE.Object3D): void {
+    const glass = vehicle.getObjectByName(DRIVER_WINDOW_NODE);
+    if (!glass) throw new Error(`主驾驶车窗节点缺失：${DRIVER_WINDOW_NODE}`);
+    if (glass.parent?.name !== 'BodyDoorLColor1') {
+      throw new Error(`主驾驶车窗父节点异常：${glass.parent?.name ?? '(none)'}`);
+    }
+
+    glass.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.userData.windowId = DRIVER_WINDOW_ID;
+      const sourceMaterials = Array.isArray(object.material) ? object.material : [object.material];
+      const clonedMaterials = sourceMaterials.map((material) => material.clone());
+      object.material = Array.isArray(object.material) ? clonedMaterials : clonedMaterials[0];
+      this.directWindowMeshes.push(object);
+
+      for (const material of clonedMaterials) {
+        if (!(material instanceof THREE.MeshStandardMaterial)) continue;
+        this.driverHighlightMaterials.push({
+          material,
+          emissive: material.emissive.clone(),
+          emissiveIntensity: material.emissiveIntensity,
+        });
+      }
+    });
+
+    if (this.directWindowMeshes.length === 0) {
+      throw new Error(`${DRIVER_WINDOW_NODE} 下没有可射线检测的 Mesh`);
+    }
+
+    // Spatial audit: the door hierarchy maps local +Z to world +Y, so local -Z is downward.
+    // Keep a slim strip visible so the real glass mesh remains available for the second click.
+    this.bindings.set(DRIVER_WINDOW_ID, {
+      glass,
+      closedPosition: glass.position.clone(),
+      openOffset: new THREE.Vector3(0, 0, -0.18),
+    });
+
+    console.info('[NOVA][DRIVER_WINDOW_BINDING]', JSON.stringify({
+      projectConvention: 'China LHD: vehicle X+ side is treated as driver side; source steering wheel is centered',
+      id: DRIVER_WINDOW_ID,
+      node: glass.name,
+      parent: glass.parent.name,
+      initialPosition: glass.position.toArray(),
+      parentRotation: glass.parent.quaternion.toArray(),
+      localPositiveZInWorld: new THREE.Vector3(0, 0, 1).transformDirection(glass.parent.matrixWorld).toArray(),
+      openOffsetLocal: [0, 0, -0.18],
+      raycastMeshes: this.directWindowMeshes.map((mesh) => mesh.name),
+    }));
+  }
+
+  private bindFrontRightWindow(vehicle: THREE.Object3D): void {
+    const glass = vehicle.getObjectByName(FRONT_RIGHT_WINDOW_NODE);
+    if (!glass) throw new Error(`右前车窗节点缺失：${FRONT_RIGHT_WINDOW_NODE}`);
+    if (glass.parent?.name !== 'BodyDoorRColor1') {
+      throw new Error(`右前车窗父节点异常：${glass.parent?.name ?? '(none)'}`);
+    }
+
+    const raycastMeshes: THREE.Mesh[] = [];
+    glass.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      object.userData.windowId = FRONT_RIGHT_WINDOW_ID;
+      raycastMeshes.push(object);
+      this.directWindowMeshes.push(object);
+    });
+
+    if (raycastMeshes.length === 0) {
+      throw new Error(`${FRONT_RIGHT_WINDOW_NODE} 下没有可射线检测的 Mesh`);
+    }
+
+    // Coordinate audit confirms the right door uses the same local axes as the left:
+    // local +Z maps to world +Y, so local -Z lowers the glass into the door.
+    this.bindings.set(FRONT_RIGHT_WINDOW_ID, {
+      glass,
+      closedPosition: glass.position.clone(),
+      openOffset: new THREE.Vector3(0, 0, -0.18),
+    });
   }
 
   private logModelDiagnostics(vehicle: THREE.Object3D): void {
@@ -365,16 +460,18 @@ export class VehicleScene {
   private bindPointerEvents(): void {
     const canvas = this.renderer.domElement;
     canvas.addEventListener('pointerdown', (event) => {
-      this.pointerStart = { x: event.clientX, y: event.clientY };
+      this.pointerStart = {
+        x: event.clientX,
+        y: event.clientY,
+        windowId: this.pickWindow(event.clientX, event.clientY),
+      };
     });
     canvas.addEventListener('pointerup', (event) => {
       if (!this.pointerStart) return;
-      const distance = Math.hypot(event.clientX - this.pointerStart.x, event.clientY - this.pointerStart.y);
+      const { x, y, windowId } = this.pointerStart;
+      const distance = Math.hypot(event.clientX - x, event.clientY - y);
       this.pointerStart = null;
-      if (distance <= 6) {
-        const id = this.pickWindow(event.clientX, event.clientY);
-        if (id) this.callbacks.onWindowClick(id);
-      }
+      if (distance <= 6 && windowId) this.callbacks.onWindowClick(windowId);
     });
     canvas.addEventListener('pointerleave', () => {
       this.pointerStart = null;
@@ -387,12 +484,13 @@ export class VehicleScene {
   }
 
   private pickWindow(clientX: number, clientY: number): WindowId | null {
-    if (this.hitZones.length === 0) return null;
+    const raycastTargets: THREE.Object3D[] = [...this.directWindowMeshes, ...this.hitZones];
+    if (raycastTargets.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hit = this.raycaster.intersectObjects(this.hitZones, false)[0];
+    const hit = this.raycaster.intersectObjects(raycastTargets, false)[0];
     return (hit?.object.userData.windowId as WindowId | undefined) ?? null;
   }
 
@@ -401,8 +499,18 @@ export class VehicleScene {
     this.hoveredWindow = id;
     this.renderer.domElement.style.cursor = id ? 'pointer' : 'grab';
     for (const windowId of WINDOW_IDS) {
-      const material = this.bindings.get(windowId)?.hoverSurface.material;
+      const material = this.bindings.get(windowId)?.hoverSurface?.material;
       if (material instanceof THREE.MeshBasicMaterial) material.opacity = id === windowId ? 0.19 : 0;
+    }
+    for (const state of this.driverHighlightMaterials) {
+      if (id === DRIVER_WINDOW_ID) {
+        state.material.emissive.set(0x24bedd);
+        state.material.emissiveIntensity = Math.max(state.emissiveIntensity, 0.42);
+      } else {
+        state.material.emissive.copy(state.emissive);
+        state.material.emissiveIntensity = state.emissiveIntensity;
+      }
+      state.material.needsUpdate = true;
     }
     this.callbacks.onWindowHover(id);
   }
@@ -415,7 +523,7 @@ export class VehicleScene {
         const binding = this.bindings.get(id);
         if (!binding) continue;
         const progress = this.latestState[id].progress;
-        binding.glass.position.y = binding.closedPosition.y + binding.openOffsetY * progress;
+        binding.glass.position.copy(binding.closedPosition).addScaledVector(binding.openOffset, progress);
       }
     }
 
