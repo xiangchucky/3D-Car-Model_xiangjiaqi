@@ -71,7 +71,7 @@ export function createSpeechController(callbacks: SpeechCallbacks): SpeechContro
   if (!Constructor) {
     return {
       supported: false,
-      start: () => callbacks.onError('当前浏览器不支持中文语音识别，请使用最新版 Chrome。'),
+      start: () => callbacks.onError('当前浏览器不支持 SpeechRecognition，请使用最新版 Chrome。'),
       abort: () => undefined,
     };
   }
@@ -99,4 +99,3 @@ export function createSpeechController(callbacks: SpeechCallbacks): SpeechContro
     abort: () => recognition.abort(),
   };
 }
-
