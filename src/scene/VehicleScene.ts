@@ -1,0 +1,321 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { WindowId, WindowStateMap, WindowStore } from '../domain/windows';
+import { WINDOW_IDS, WINDOW_LABELS } from '../domain/windows';
+
+interface SceneCallbacks {
+  onLoadProgress(percent: number): void;
+  onReady(): void;
+  onError(message: string): void;
+  onWindowClick(id: WindowId): void;
+  onWindowHover(id: WindowId | null): void;
+  onFps(fps: number): void;
+}
+
+interface WindowBinding {
+  glass: THREE.Object3D;
+  closedPosition: THREE.Vector3;
+  openOffsetY: number;
+  hitZone: THREE.Mesh;
+  hoverSurface: THREE.Mesh;
+}
+
+const NODE_NAMES: Record<WindowId, string> = {
+  frontLeft: 'window_front_left',
+  frontRight: 'window_front_right',
+  rearLeft: 'window_rear_left',
+  rearRight: 'window_rear_right',
+};
+
+const HIT_ZONE_CONFIG: Record<WindowId, { x: number; y: number; z: number; width: number }> = {
+  frontLeft: { x: 0.64, y: 1.54, z: 1.06, width: 1.08 },
+  frontRight: { x: 0.64, y: 1.54, z: -1.06, width: 1.08 },
+  rearLeft: { x: -0.68, y: 1.54, z: 1.06, width: 1.18 },
+  rearRight: { x: -0.68, y: 1.54, z: -1.06, width: 1.18 },
+};
+
+export class VehicleScene {
+  private readonly scene = new THREE.Scene();
+  private readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly controls: OrbitControls;
+  private readonly clock = new THREE.Clock();
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointer = new THREE.Vector2();
+  private readonly bindings = new Map<WindowId, WindowBinding>();
+  private readonly hitZones: THREE.Mesh[] = [];
+  private readonly modelRoot = new THREE.Group();
+  private readonly resizeObserver: ResizeObserver;
+  private pointerStart: { x: number; y: number } | null = null;
+  private hoveredWindow: WindowId | null = null;
+  private latestState: Readonly<WindowStateMap> | null = null;
+  private frameCount = 0;
+  private fpsElapsed = 0;
+  private unsubscribeStore: (() => void) | null = null;
+
+  constructor(
+    private readonly container: HTMLElement,
+    private readonly store: WindowStore,
+    private readonly callbacks: SceneCallbacks,
+  ) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.domElement.className = 'vehicle-canvas';
+    this.renderer.domElement.setAttribute('aria-label', 'NOVA X 三维车模，可拖动旋转并直接点击车窗');
+    this.container.append(this.renderer.domElement);
+
+    this.camera.position.set(7.4, 3.6, 7.4);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.target.set(0, 0.95, 0);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.055;
+    this.controls.enablePan = false;
+    this.controls.minDistance = 6.5;
+    this.controls.maxDistance = 13;
+    this.controls.minPolarAngle = Math.PI * 0.2;
+    this.controls.maxPolarAngle = Math.PI * 0.48;
+    this.controls.rotateSpeed = 0.62;
+    this.controls.zoomSpeed = 0.72;
+    this.controls.saveState();
+
+    this.modelRoot.name = 'vehicle_runtime_root';
+    this.scene.add(this.modelRoot);
+    this.setupEnvironment();
+    this.bindPointerEvents();
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.container);
+    this.unsubscribeStore = this.store.subscribe((state) => {
+      this.latestState = state;
+    });
+    this.resize();
+    this.renderer.setAnimationLoop(() => this.render());
+  }
+
+  async load(): Promise<void> {
+    const loader = new GLTFLoader();
+    try {
+      const gltf = await loader.loadAsync('/models/nova-x.glb', (event) => {
+        const percent = event.total > 0 ? Math.round((event.loaded / event.total) * 100) : 0;
+        this.callbacks.onLoadProgress(percent);
+      });
+      const vehicle = gltf.scene;
+      vehicle.name = 'nova_x_glb';
+      vehicle.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.castShadow = true;
+          object.receiveShadow = true;
+        }
+      });
+      this.modelRoot.add(vehicle);
+      this.bindWindows(vehicle);
+      this.callbacks.onReady();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.callbacks.onError(`3D 车模加载失败：${detail}`);
+    }
+  }
+
+  resetCamera(): void {
+    this.controls.reset();
+  }
+
+  getCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  getWindowScreenPoint(id: WindowId): { x: number; y: number } | null {
+    const binding = this.bindings.get(id);
+    if (!binding) return null;
+    const world = new THREE.Vector3();
+    binding.hitZone.getWorldPosition(world);
+    world.project(this.camera);
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return {
+      x: rect.left + ((world.x + 1) / 2) * rect.width,
+      y: rect.top + ((1 - world.y) / 2) * rect.height,
+    };
+  }
+
+  dispose(): void {
+    this.renderer.setAnimationLoop(null);
+    this.resizeObserver.disconnect();
+    this.unsubscribeStore?.();
+    this.controls.dispose();
+    this.renderer.dispose();
+  }
+
+  private setupEnvironment(): void {
+    this.scene.fog = new THREE.FogExp2(0x071019, 0.038);
+    const hemisphere = new THREE.HemisphereLight(0xb7ecff, 0x071019, 2.1);
+    this.scene.add(hemisphere);
+
+    const key = new THREE.DirectionalLight(0xe4f8ff, 4.2);
+    key.position.set(5, 8, 5);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -7;
+    key.shadow.camera.right = 7;
+    key.shadow.camera.top = 7;
+    key.shadow.camera.bottom = -7;
+    this.scene.add(key);
+
+    const cyanRim = new THREE.PointLight(0x3ee8ff, 46, 15, 2);
+    cyanRim.position.set(-4, 2.8, 4.5);
+    this.scene.add(cyanRim);
+    const violetRim = new THREE.PointLight(0x7d5cff, 34, 13, 2);
+    violetRim.position.set(3, 2.4, -4.5);
+    this.scene.add(violetRim);
+
+    const floor = new THREE.Mesh(
+      new THREE.CircleGeometry(8.2, 96),
+      new THREE.MeshStandardMaterial({ color: 0x09141c, roughness: 0.5, metalness: 0.45 }),
+    );
+    floor.name = 'showroom_floor';
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0.02;
+    floor.receiveShadow = true;
+    this.scene.add(floor);
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(3.7, 3.75, 128),
+      new THREE.MeshBasicMaterial({ color: 0x46e7ff, transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.035;
+    this.scene.add(ring);
+
+    const grid = new THREE.GridHelper(15, 30, 0x12364a, 0x0b2432);
+    grid.position.y = 0.025;
+    this.scene.add(grid);
+  }
+
+  private bindWindows(vehicle: THREE.Object3D): void {
+    for (const id of WINDOW_IDS) {
+      const glass = vehicle.getObjectByName(NODE_NAMES[id]);
+      if (!glass) throw new Error(`模型缺少车窗节点 ${NODE_NAMES[id]}`);
+
+      const config = HIT_ZONE_CONFIG[id];
+      const hitGeometry = new THREE.BoxGeometry(config.width, 0.78, 0.12);
+      const hitMaterial = new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+      });
+      const hitZone = new THREE.Mesh(hitGeometry, hitMaterial);
+      hitZone.name = `window_hit_${id}`;
+      hitZone.userData.windowId = id;
+      hitZone.position.set(config.x, config.y, config.z);
+      this.modelRoot.add(hitZone);
+
+      const hoverMaterial = new THREE.MeshBasicMaterial({
+        color: 0x49e8ff,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const hoverSurface = new THREE.Mesh(new THREE.BoxGeometry(config.width * 1.03, 0.72, 0.03), hoverMaterial);
+      hoverSurface.name = `window_hover_${id}`;
+      hoverSurface.position.set(config.x, config.y, config.z + Math.sign(config.z) * 0.035);
+      this.modelRoot.add(hoverSurface);
+
+      this.hitZones.push(hitZone);
+      this.bindings.set(id, {
+        glass,
+        closedPosition: glass.position.clone(),
+        openOffsetY: Number(glass.userData.openOffsetY ?? -0.72),
+        hitZone,
+        hoverSurface,
+      });
+    }
+  }
+
+  private bindPointerEvents(): void {
+    const canvas = this.renderer.domElement;
+    canvas.addEventListener('pointerdown', (event) => {
+      this.pointerStart = { x: event.clientX, y: event.clientY };
+    });
+    canvas.addEventListener('pointerup', (event) => {
+      if (!this.pointerStart) return;
+      const distance = Math.hypot(event.clientX - this.pointerStart.x, event.clientY - this.pointerStart.y);
+      this.pointerStart = null;
+      if (distance <= 6) {
+        const id = this.pickWindow(event.clientX, event.clientY);
+        if (id) this.callbacks.onWindowClick(id);
+      }
+    });
+    canvas.addEventListener('pointerleave', () => {
+      this.pointerStart = null;
+      this.setHoveredWindow(null);
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (this.pointerStart) return;
+      this.setHoveredWindow(this.pickWindow(event.clientX, event.clientY));
+    });
+  }
+
+  private pickWindow(clientX: number, clientY: number): WindowId | null {
+    if (this.hitZones.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hit = this.raycaster.intersectObjects(this.hitZones, false)[0];
+    return (hit?.object.userData.windowId as WindowId | undefined) ?? null;
+  }
+
+  private setHoveredWindow(id: WindowId | null): void {
+    if (id === this.hoveredWindow) return;
+    this.hoveredWindow = id;
+    this.renderer.domElement.style.cursor = id ? 'pointer' : 'grab';
+    for (const windowId of WINDOW_IDS) {
+      const material = this.bindings.get(windowId)?.hoverSurface.material;
+      if (material instanceof THREE.MeshBasicMaterial) material.opacity = id === windowId ? 0.19 : 0;
+    }
+    this.callbacks.onWindowHover(id);
+  }
+
+  private render(): void {
+    const deltaMs = Math.min(this.clock.getDelta() * 1000, 50);
+    this.store.update(deltaMs);
+    if (this.latestState) {
+      for (const id of WINDOW_IDS) {
+        const binding = this.bindings.get(id);
+        if (!binding) continue;
+        const progress = this.latestState[id].progress;
+        binding.glass.position.y = binding.closedPosition.y + binding.openOffsetY * progress;
+      }
+    }
+
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+    this.frameCount += 1;
+    this.fpsElapsed += deltaMs;
+    if (this.fpsElapsed >= 1000) {
+      const fps = Math.round((this.frameCount * 1000) / this.fpsElapsed);
+      this.callbacks.onFps(fps);
+      this.frameCount = 0;
+      this.fpsElapsed = 0;
+    }
+  }
+
+  private resize(): void {
+    const width = Math.max(this.container.clientWidth, 1);
+    const height = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height, false);
+  }
+}
+
+export function describeWindow(id: WindowId): string {
+  return WINDOW_LABELS[id];
+}
+
