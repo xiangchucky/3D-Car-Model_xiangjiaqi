@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { WindowId, WindowStateMap, WindowStore } from '../domain/windows';
 import { WINDOW_IDS, WINDOW_LABELS } from '../domain/windows';
@@ -27,6 +28,9 @@ const NODE_NAMES: Record<WindowId, string> = {
   rearLeft: 'window_rear_left',
   rearRight: 'window_rear_right',
 };
+
+const PRIMARY_MODEL_URL = '/models/car-concept.glb';
+const FALLBACK_MODEL_URL = '/models/nova-x.glb';
 
 const HIT_ZONE_CONFIG: Record<WindowId, { x: number; y: number; z: number; width: number }> = {
   frontLeft: { x: 0.64, y: 1.54, z: 1.06, width: 1.08 },
@@ -100,24 +104,23 @@ export class VehicleScene {
   async load(): Promise<void> {
     const loader = new GLTFLoader();
     try {
-      const gltf = await loader.loadAsync('/models/nova-x.glb', (event) => {
-        const percent = event.total > 0 ? Math.round((event.loaded / event.total) * 100) : 0;
-        this.callbacks.onLoadProgress(percent);
-      });
-      const vehicle = gltf.scene;
-      vehicle.name = 'nova_x_glb';
-      vehicle.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          object.castShadow = true;
-          object.receiveShadow = true;
-        }
-      });
-      this.modelRoot.add(vehicle);
-      this.bindWindows(vehicle);
+      const vehicle = await this.loadModel(loader, PRIMARY_MODEL_URL, 'car_concept_glb');
+      this.prepareModel(vehicle);
       this.callbacks.onReady();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      this.callbacks.onError(`3D 车模加载失败：${detail}`);
+    } catch (primaryError) {
+      console.error('[NOVA][GLTFLoader] primary onError triggered', primaryError);
+      console.warn('[NOVA][GLTFLoader] loading fallback', FALLBACK_MODEL_URL);
+      try {
+        const fallback = await this.loadModel(loader, FALLBACK_MODEL_URL, 'nova_x_fallback_glb');
+        this.prepareModel(fallback);
+        this.bindWindows(fallback);
+        this.callbacks.onReady();
+      } catch (fallbackError) {
+        const primaryDetail = primaryError instanceof Error ? primaryError.message : String(primaryError);
+        const fallbackDetail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+        console.error('[NOVA][GLTFLoader] fallback onError triggered', fallbackError);
+        this.callbacks.onError(`3D 车模加载失败：主模型 ${primaryDetail}；fallback ${fallbackDetail}`);
+      }
     }
   }
 
@@ -152,6 +155,12 @@ export class VehicleScene {
 
   private setupEnvironment(): void {
     this.scene.fog = new THREE.FogExp2(0x071019, 0.038);
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnvironment = new RoomEnvironment();
+    this.scene.environment = pmremGenerator.fromScene(roomEnvironment, 0.04).texture;
+    roomEnvironment.dispose();
+    pmremGenerator.dispose();
+
     const hemisphere = new THREE.HemisphereLight(0xb7ecff, 0x071019, 2.1);
     this.scene.add(hemisphere);
 
@@ -195,6 +204,73 @@ export class VehicleScene {
     this.scene.add(grid);
   }
 
+  private async loadModel(loader: GLTFLoader, url: string, runtimeName: string): Promise<THREE.Object3D> {
+    const gltf = await loader.loadAsync(url, (event) => {
+      const percent = event.total > 0 ? Math.round((event.loaded / event.total) * 100) : 0;
+      this.callbacks.onLoadProgress(percent);
+    });
+    console.info('[NOVA][GLTFLoader] onLoad triggered', JSON.stringify({
+      url,
+      sceneName: gltf.scene.name,
+      scenes: gltf.scenes.length,
+      animations: gltf.animations.length,
+    }));
+    gltf.scene.name = runtimeName;
+    return gltf.scene;
+  }
+
+  private prepareModel(vehicle: THREE.Object3D): void {
+    vehicle.traverse((object) => {
+      if (object instanceof THREE.Mesh) {
+        object.castShadow = true;
+        object.receiveShadow = true;
+      }
+    });
+    this.modelRoot.add(vehicle);
+    this.normalizeAndFrameModel(vehicle);
+    this.logModelDiagnostics(vehicle);
+  }
+
+  private normalizeAndFrameModel(vehicle: THREE.Object3D): void {
+    vehicle.updateMatrixWorld(true);
+    const initialBounds = new THREE.Box3().setFromObject(vehicle);
+    if (initialBounds.isEmpty()) throw new Error('模型场景为空，无法计算包围盒。');
+
+    const initialSize = initialBounds.getSize(new THREE.Vector3());
+    const maxHorizontalSize = Math.max(initialSize.x, initialSize.z);
+    if (!Number.isFinite(maxHorizontalSize) || maxHorizontalSize <= 0) {
+      throw new Error('模型尺寸无效，无法自动取景。');
+    }
+
+    const targetVehicleLength = 5.6;
+    vehicle.scale.multiplyScalar(targetVehicleLength / maxHorizontalSize);
+    vehicle.updateMatrixWorld(true);
+
+    const scaledBounds = new THREE.Box3().setFromObject(vehicle);
+    const scaledCenter = scaledBounds.getCenter(new THREE.Vector3());
+    vehicle.position.x -= scaledCenter.x;
+    vehicle.position.y -= scaledBounds.min.y;
+    vehicle.position.z -= scaledCenter.z;
+    vehicle.updateMatrixWorld(true);
+
+    const bounds = new THREE.Box3().setFromObject(vehicle);
+    const center = bounds.getCenter(new THREE.Vector3());
+    const sphere = bounds.getBoundingSphere(new THREE.Sphere());
+    const verticalFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const fitDistance = (sphere.radius / Math.sin(verticalFov / 2)) * 1.08;
+    const viewDirection = new THREE.Vector3(1, 0.46, 1).normalize();
+
+    this.controls.target.copy(center);
+    this.camera.position.copy(center).addScaledVector(viewDirection, fitDistance);
+    this.camera.near = Math.max(0.05, fitDistance / 100);
+    this.camera.far = fitDistance + sphere.radius * 12;
+    this.camera.updateProjectionMatrix();
+    this.controls.minDistance = sphere.radius * 1.35;
+    this.controls.maxDistance = sphere.radius * 4.5;
+    this.controls.update();
+    this.controls.saveState();
+  }
+
   private bindWindows(vehicle: THREE.Object3D): void {
     for (const id of WINDOW_IDS) {
       const glass = vehicle.getObjectByName(NODE_NAMES[id]);
@@ -235,6 +311,55 @@ export class VehicleScene {
         hoverSurface,
       });
     }
+  }
+
+  private logModelDiagnostics(vehicle: THREE.Object3D): void {
+    vehicle.updateMatrixWorld(true);
+    this.camera.updateMatrixWorld(true);
+
+    const bounds = new THREE.Box3().setFromObject(vehicle);
+    const size = bounds.getSize(new THREE.Vector3());
+    const center = bounds.getCenter(new THREE.Vector3());
+    const projectionView = new THREE.Matrix4().multiplyMatrices(
+      this.camera.projectionMatrix,
+      this.camera.matrixWorldInverse,
+    );
+    const frustum = new THREE.Frustum().setFromProjectionMatrix(projectionView);
+    let objectCount = 0;
+    let meshCount = 0;
+    vehicle.traverse((object) => {
+      objectCount += 1;
+      if (object instanceof THREE.Mesh) meshCount += 1;
+    });
+
+    const diagnostics = {
+      scene: {
+        name: vehicle.name,
+        directChildren: vehicle.children.map((child) => child.name),
+        objectCount,
+        meshCount,
+      },
+      boundingBox: {
+        min: bounds.min.toArray(),
+        max: bounds.max.toArray(),
+        size: size.toArray(),
+        center: center.toArray(),
+        empty: bounds.isEmpty(),
+      },
+      modelTransform: {
+        position: vehicle.position.toArray(),
+        scale: vehicle.scale.toArray(),
+      },
+      camera: {
+        position: this.camera.position.toArray(),
+        target: this.controls.target.toArray(),
+        near: this.camera.near,
+        far: this.camera.far,
+        aspect: this.camera.aspect,
+        intersectsBoundingBox: frustum.intersectsBox(bounds),
+      },
+    };
+    console.info('[NOVA][MODEL_DIAGNOSTICS]', JSON.stringify(diagnostics));
   }
 
   private bindPointerEvents(): void {
@@ -318,4 +443,3 @@ export class VehicleScene {
 export function describeWindow(id: WindowId): string {
   return WINDOW_LABELS[id];
 }
-

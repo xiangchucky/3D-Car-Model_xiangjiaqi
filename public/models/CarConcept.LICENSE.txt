@@ -1,0 +1,17 @@
+CarConcept.glb
+
+Source:
+https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CarConcept
+
+Copyright 2024 Darmstadt Graphics Group GmbH.
+Eric Chadwick: model optimization and textures.
+
+Licensed under Creative Commons Attribution 4.0 International:
+https://creativecommons.org/licenses/by/4.0/
+
+The asset started from a public-domain model by Unity Fan and was optimized as
+a glTF showcase asset. Khronos and 3D Commerce logos remain subject to the
+trademark notices documented by the source repository.
+
+No geometry or texture modifications were made for this preview integration.
+
