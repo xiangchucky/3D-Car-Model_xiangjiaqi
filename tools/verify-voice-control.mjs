@@ -58,6 +58,10 @@ const transcriptText = () => page.locator('#voice-transcript').textContent();
 const resultText = () => page.locator('#voice-result').textContent();
 
 async function submitText(text) {
+  const details = page.locator('.text-command-details');
+  if (!(await details.evaluate((element) => element.open))) {
+    await details.locator('summary').click();
+  }
   await page.locator('#text-command').fill(text);
   await page.locator('#text-command-form button[type="submit"]').click();
 }

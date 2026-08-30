@@ -1,7 +1,7 @@
 import './styles.css';
 import type { CommandResult, WindowAction, WindowCommand, WindowId, WindowPhase, WindowState } from './domain/windows';
 import { WindowStore } from './domain/windows';
-import { VehicleScene } from './scene/VehicleScene';
+import { VehicleScene, type VisualTheme } from './scene/VehicleScene';
 import { parseVoiceCommand } from './voice/commandParser';
 import { createSpeechController } from './voice/speechRecognition';
 
@@ -20,6 +20,8 @@ const viewport = document.querySelector<HTMLElement>('#vehicle-viewport');
 const loadingStatus = document.querySelector<HTMLElement>('#loading-status');
 const controlPanel = document.querySelector<HTMLElement>('.control-panel');
 const resetCameraButton = document.querySelector<HTMLButtonElement>('#reset-camera');
+const themeToggleButton = document.querySelector<HTMLButtonElement>('#theme-toggle');
+const themeToggleLabel = document.querySelector<HTMLElement>('#theme-toggle-label');
 const frontLeftStatus = document.querySelector<HTMLOutputElement>('#front-left-status');
 const frontRightStatus = document.querySelector<HTMLOutputElement>('#front-right-status');
 const voiceTrigger = document.querySelector<HTMLButtonElement>('#voice-trigger');
@@ -30,13 +32,16 @@ const textCommandForm = document.querySelector<HTMLFormElement>('#text-command-f
 const textCommandInput = document.querySelector<HTMLInputElement>('#text-command');
 
 if (
-  !viewport || !loadingStatus || !controlPanel || !resetCameraButton || !frontLeftStatus || !frontRightStatus
+  !viewport || !loadingStatus || !controlPanel || !resetCameraButton || !themeToggleButton || !themeToggleLabel
+  || !frontLeftStatus || !frontRightStatus
   || !voiceTrigger || !voiceState || !voiceTranscript || !voiceResult || !textCommandForm || !textCommandInput
 ) {
   throw new Error('预览页面缺少必要的挂载节点。');
 }
 
 const panel = controlPanel;
+const themeButton = themeToggleButton;
+const themeLabel = themeToggleLabel;
 const microphoneButton = voiceTrigger;
 const speechState = voiceState;
 const transcriptOutput = voiceTranscript;
@@ -131,6 +136,24 @@ const vehicleScene = new VehicleScene(viewport, store, {
   onFps: () => undefined,
 });
 
+let visualTheme: VisualTheme = 'dark';
+
+function applyVisualTheme(theme: VisualTheme): void {
+  visualTheme = theme;
+  document.documentElement.dataset.theme = theme;
+  vehicleScene.setTheme(theme);
+  const isLight = theme === 'light';
+  themeButton.setAttribute('aria-pressed', String(isLight));
+  themeButton.setAttribute('aria-label', isLight ? '切换为深色主题' : '切换为浅色主题');
+  themeLabel.textContent = isLight ? '深色' : '浅色';
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute(
+    'content',
+    isLight ? '#c7d3d8' : '#080b0d',
+  );
+}
+
+applyVisualTheme('dark');
+
 const speechController = createSpeechController({
   onListening: () => {
     microphoneButton.disabled = true;
@@ -163,6 +186,10 @@ panel.addEventListener('click', (event) => {
 });
 
 resetCameraButton.addEventListener('click', () => vehicleScene.resetCamera());
+
+themeButton.addEventListener('click', () => {
+  applyVisualTheme(visualTheme === 'dark' ? 'light' : 'dark');
+});
 
 microphoneButton.addEventListener('click', () => {
   setSpeechState('待命');

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -13,79 +13,103 @@
 
       <header class="preview-title">
         <strong>NOVA X</strong>
-        <span>3D VEHICLE PREVIEW</span>
+        <span>智能座舱 · 车辆控制</span>
       </header>
 
       <div id="loading-status" class="loading-status" role="status" aria-live="polite">
         正在加载 3D 车模…
       </div>
 
-      <p class="interaction-hint">拖动旋转 · 滚轮缩放</p>
-
       <aside class="voice-panel" aria-label="中文语音车窗控制">
-        <div class="voice-panel__header">
+        <div class="voice-panel__summary">
+          <span class="voice-indicator" aria-hidden="true"></span>
           <div>
-            <span class="voice-panel__eyebrow">VOICE CONTROL</span>
-            <strong>中文语音控窗</strong>
+            <span>语音控车</span>
+            <strong id="voice-state" class="voice-state" role="status" aria-live="polite">待命</strong>
           </div>
-          <button id="voice-trigger" class="voice-trigger" type="button" aria-label="开始中文语音识别">
-            <span aria-hidden="true">●</span>
-            语音
-          </button>
         </div>
 
-        <div id="voice-state" class="voice-state" role="status" aria-live="polite">待命</div>
         <dl class="voice-feedback">
           <div>
-            <dt>识别文字</dt>
+            <dt>识别</dt>
             <dd><output id="voice-transcript">—</output></dd>
           </div>
           <div>
-            <dt>执行结果</dt>
+            <dt>结果</dt>
             <dd><output id="voice-result">等待语音命令</output></dd>
           </div>
         </dl>
 
-        <form id="text-command-form" class="text-command-form">
-          <label for="text-command">文字测试入口</label>
-          <div>
-            <input id="text-command" name="command" type="text" autocomplete="off" placeholder="例如：打开主驾驶车窗" />
-            <button type="submit">执行</button>
-          </div>
-        </form>
+        <details class="text-command-details">
+          <summary>文字命令测试</summary>
+          <form id="text-command-form" class="text-command-form">
+            <label for="text-command">无法使用麦克风时，可在此输入命令</label>
+            <div>
+              <input id="text-command" name="command" type="text" autocomplete="off" placeholder="打开主驾驶车窗" />
+              <button type="submit">执行</button>
+            </div>
+          </form>
+        </details>
       </aside>
 
       <section class="control-panel" aria-label="车窗控制面板">
         <div class="window-control" data-window="frontLeft">
+          <svg class="window-glyph" viewBox="0 0 48 48" aria-hidden="true">
+            <path class="window-glyph__frame" d="M9 36V18l7-8h18l5 8v18H9Z" />
+            <path class="window-glyph__glass" d="M15 18l4-4h12l3 4H15Z" />
+          </svg>
           <div class="window-control__status">
             <span class="window-control__label">主驾车窗</span>
             <output id="front-left-status" class="window-status" aria-live="polite">已关闭</output>
           </div>
           <div class="button-group" aria-label="主驾车窗操作">
-            <button type="button" data-target="frontLeft" data-action="open">打开</button>
-            <button type="button" data-target="frontLeft" data-action="close">关闭</button>
+            <button type="button" data-target="frontLeft" data-action="open" aria-label="降下主驾车窗"><span aria-hidden="true">↓</span>降下</button>
+            <button type="button" data-target="frontLeft" data-action="close" aria-label="升起主驾车窗"><span aria-hidden="true">↑</span>升起</button>
           </div>
         </div>
 
         <div class="control-panel__divider" aria-hidden="true"></div>
 
         <div class="window-control" data-window="frontRight">
+          <svg class="window-glyph" viewBox="0 0 48 48" aria-hidden="true">
+            <path class="window-glyph__frame" d="M9 36V18l7-8h18l5 8v18H9Z" />
+            <path class="window-glyph__glass" d="M15 18l4-4h12l3 4H15Z" />
+          </svg>
           <div class="window-control__status">
             <span class="window-control__label">副驾车窗</span>
             <output id="front-right-status" class="window-status" aria-live="polite">已关闭</output>
           </div>
           <div class="button-group" aria-label="副驾车窗操作">
-            <button type="button" data-target="frontRight" data-action="open">打开</button>
-            <button type="button" data-target="frontRight" data-action="close">关闭</button>
+            <button type="button" data-target="frontRight" data-action="open" aria-label="降下副驾车窗"><span aria-hidden="true">↓</span>降下</button>
+            <button type="button" data-target="frontRight" data-action="close" aria-label="升起副驾车窗"><span aria-hidden="true">↑</span>升起</button>
           </div>
         </div>
 
         <div class="control-panel__divider" aria-hidden="true"></div>
 
         <div class="global-controls" aria-label="全局操作">
-          <button type="button" data-target="all" data-action="open">全部打开</button>
-          <button type="button" data-target="all" data-action="close">全部关闭</button>
-          <button type="button" id="reset-camera">重置视角</button>
+          <span class="global-controls__label">整车</span>
+          <button type="button" data-target="all" data-action="open">全部降下</button>
+          <button type="button" data-target="all" data-action="close">全部升起</button>
+        </div>
+
+        <div class="control-panel__divider" aria-hidden="true"></div>
+
+        <div class="system-controls" aria-label="辅助操作">
+          <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换为浅色主题" aria-pressed="false">
+            <span class="theme-toggle__icon" aria-hidden="true">◐</span>
+            <span id="theme-toggle-label">浅色</span>
+          </button>
+          <button id="voice-trigger" class="voice-trigger" type="button" aria-label="开始中文语音识别">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 15.2a3.7 3.7 0 0 0 3.7-3.7V6.7a3.7 3.7 0 1 0-7.4 0v4.8a3.7 3.7 0 0 0 3.7 3.7Zm-6-3.9a6 6 0 0 0 12 0M12 17.3V21m-3.2 0h6.4" />
+            </svg>
+            语音
+          </button>
+          <button type="button" id="reset-camera" class="icon-action" aria-label="重置车辆视角">
+            <span aria-hidden="true">↺</span>
+            视角
+          </button>
         </div>
       </section>
     </main>

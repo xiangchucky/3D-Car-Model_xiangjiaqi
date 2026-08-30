@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import type { WindowId, WindowStateMap, WindowStore } from '../domain/windows';
 import { WINDOW_IDS, WINDOW_LABELS } from '../domain/windows';
 
@@ -28,6 +29,34 @@ interface HighlightMaterialState {
   emissiveIntensity: number;
 }
 
+export type VisualTheme = 'dark' | 'light';
+
+const SCENE_THEME_CONFIG: Record<VisualTheme, {
+  fogColor: number;
+  fogDensity: number;
+  platformColor: number;
+  platformOpacity: number;
+  shadowColor: number;
+  shadowOpacity: number;
+}> = {
+  dark: {
+    fogColor: 0x0b0f12,
+    fogDensity: 0.026,
+    platformColor: 0x151b1e,
+    platformOpacity: 0.82,
+    shadowColor: 0x000000,
+    shadowOpacity: 0.3,
+  },
+  light: {
+    fogColor: 0xc7d3d8,
+    fogDensity: 0.018,
+    platformColor: 0xafbcc1,
+    platformOpacity: 0.68,
+    shadowColor: 0x26343a,
+    shadowOpacity: 0.22,
+  },
+};
+
 const NODE_NAMES: Record<WindowId, string> = {
   frontLeft: 'window_front_left',
   frontRight: 'window_front_right',
@@ -37,6 +66,7 @@ const NODE_NAMES: Record<WindowId, string> = {
 
 const PRIMARY_MODEL_URL = '/models/car-concept.glb';
 const FALLBACK_MODEL_URL = '/models/nova-x.glb';
+const STUDIO_ENVIRONMENT_URL = '/environments/pav_studio_03_1k.hdr';
 const DRIVER_WINDOW_ID: WindowId = 'frontLeft';
 const DRIVER_WINDOW_NODE = 'BodyDoorLWindow';
 const FRONT_RIGHT_WINDOW_ID: WindowId = 'frontRight';
@@ -51,9 +81,10 @@ const HIT_ZONE_CONFIG: Record<WindowId, { x: number; y: number; z: number; width
 
 export class VehicleScene {
   private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(36, 1, 0.1, 100);
+  private readonly camera = new THREE.PerspectiveCamera(34, 1, 0.1, 100);
   private readonly renderer: THREE.WebGLRenderer;
   private readonly controls: OrbitControls;
+  private readonly environmentReady: Promise<void>;
   private readonly clock = new THREE.Clock();
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
@@ -68,6 +99,10 @@ export class VehicleScene {
   private latestState: Readonly<WindowStateMap> | null = null;
   private frameCount = 0;
   private fpsElapsed = 0;
+  private environmentTexture: THREE.Texture | null = null;
+  private visualTheme: VisualTheme = 'dark';
+  private platformMaterial: THREE.ShaderMaterial | null = null;
+  private contactShadowMaterial: THREE.ShadowMaterial | null = null;
   private unsubscribeStore: (() => void) | null = null;
 
   constructor(
@@ -81,7 +116,7 @@ export class VehicleScene {
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 0.78;
     this.renderer.domElement.className = 'vehicle-canvas';
     this.renderer.domElement.setAttribute('aria-label', 'NOVA X 三维车模，可拖动旋转并直接点击车窗');
     this.container.append(this.renderer.domElement);
@@ -94,7 +129,7 @@ export class VehicleScene {
     this.controls.enablePan = false;
     this.controls.minDistance = 6.5;
     this.controls.maxDistance = 13;
-    this.controls.minPolarAngle = Math.PI * 0.2;
+    this.controls.minPolarAngle = Math.PI * 0.27;
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.rotateSpeed = 0.62;
     this.controls.zoomSpeed = 0.72;
@@ -102,7 +137,7 @@ export class VehicleScene {
 
     this.modelRoot.name = 'vehicle_runtime_root';
     this.scene.add(this.modelRoot);
-    this.setupEnvironment();
+    this.environmentReady = this.setupEnvironment();
     this.bindPointerEvents();
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(this.container);
@@ -114,6 +149,7 @@ export class VehicleScene {
   }
 
   async load(): Promise<void> {
+    await this.environmentReady;
     const loader = new GLTFLoader();
     try {
       const vehicle = await this.loadModel(loader, PRIMARY_MODEL_URL, 'car_concept_glb');
@@ -142,6 +178,11 @@ export class VehicleScene {
     this.controls.reset();
   }
 
+  setTheme(theme: VisualTheme): void {
+    this.visualTheme = theme;
+    this.applySceneTheme();
+  }
+
   getCanvas(): HTMLCanvasElement {
     return this.renderer.domElement;
   }
@@ -153,7 +194,7 @@ export class VehicleScene {
     if (bounds.isEmpty()) return null;
     const size = bounds.getSize(new THREE.Vector3());
     const world = bounds.getCenter(new THREE.Vector3());
-    world.y = bounds.max.y - size.y * 0.14;
+    world.y = bounds.max.y - size.y * 0.42;
     world.project(this.camera);
     const rect = this.renderer.domElement.getBoundingClientRect();
     return {
@@ -167,58 +208,128 @@ export class VehicleScene {
     this.resizeObserver.disconnect();
     this.unsubscribeStore?.();
     this.controls.dispose();
+    this.environmentTexture?.dispose();
     this.renderer.dispose();
   }
 
-  private setupEnvironment(): void {
-    this.scene.fog = new THREE.FogExp2(0x071019, 0.038);
+  private async setupEnvironment(): Promise<void> {
+    const initialTheme = SCENE_THEME_CONFIG[this.visualTheme];
+    this.scene.fog = new THREE.FogExp2(initialTheme.fogColor, initialTheme.fogDensity);
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    pmremGenerator.compileEquirectangularShader();
     const roomEnvironment = new RoomEnvironment();
-    this.scene.environment = pmremGenerator.fromScene(roomEnvironment, 0.04).texture;
+    const fallbackEnvironment = pmremGenerator.fromScene(roomEnvironment, 0.06).texture;
+    this.scene.environment = fallbackEnvironment;
+    this.environmentTexture = fallbackEnvironment;
     roomEnvironment.dispose();
-    pmremGenerator.dispose();
 
-    const hemisphere = new THREE.HemisphereLight(0xb7ecff, 0x071019, 2.1);
+    try {
+      const sourceEnvironment = await new RGBELoader().loadAsync(STUDIO_ENVIRONMENT_URL);
+      sourceEnvironment.mapping = THREE.EquirectangularReflectionMapping;
+      const studioEnvironment = pmremGenerator.fromEquirectangular(sourceEnvironment).texture;
+      sourceEnvironment.dispose();
+      fallbackEnvironment.dispose();
+      this.scene.environment = studioEnvironment;
+      this.scene.environmentIntensity = 0.66;
+      this.scene.environmentRotation.set(0, THREE.MathUtils.degToRad(26), 0);
+      this.environmentTexture = studioEnvironment;
+      console.info('[NOVA][ENVIRONMENT] HDRI ready', STUDIO_ENVIRONMENT_URL);
+    } catch (error) {
+      console.warn('[NOVA][ENVIRONMENT] HDRI unavailable; RoomEnvironment fallback retained', error);
+    } finally {
+      pmremGenerator.dispose();
+    }
+
+    const hemisphere = new THREE.HemisphereLight(0xe7eef0, 0x111518, 0.5);
     this.scene.add(hemisphere);
 
-    const key = new THREE.DirectionalLight(0xe4f8ff, 4.2);
-    key.position.set(5, 8, 5);
-    key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
-    key.shadow.camera.left = -7;
-    key.shadow.camera.right = 7;
-    key.shadow.camera.top = 7;
-    key.shadow.camera.bottom = -7;
+    const key = new THREE.RectAreaLight(0xfff4e8, 2.4, 7.5, 3.2);
+    key.position.set(4.8, 6.2, 4.2);
+    key.lookAt(0, 0.75, 0);
     this.scene.add(key);
 
-    const cyanRim = new THREE.PointLight(0x3ee8ff, 46, 15, 2);
-    cyanRim.position.set(-4, 2.8, 4.5);
-    this.scene.add(cyanRim);
-    const violetRim = new THREE.PointLight(0x7d5cff, 34, 13, 2);
-    violetRim.position.set(3, 2.4, -4.5);
-    this.scene.add(violetRim);
+    const fill = new THREE.RectAreaLight(0xdbe8ee, 1.05, 5.5, 2.6);
+    fill.position.set(-4.5, 3.8, 3.8);
+    fill.lookAt(0, 0.7, 0);
+    this.scene.add(fill);
 
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(8.2, 96),
-      new THREE.MeshStandardMaterial({ color: 0x09141c, roughness: 0.5, metalness: 0.45 }),
+    const rim = new THREE.RectAreaLight(0xf4f8f9, 1.35, 4.8, 2.1);
+    rim.position.set(-3.8, 4.6, -4.8);
+    rim.lookAt(0, 0.9, 0);
+    this.scene.add(rim);
+
+    const shadowKey = new THREE.DirectionalLight(0xfff8f0, 0.52);
+    shadowKey.position.set(5.5, 8.5, 4.5);
+    shadowKey.castShadow = true;
+    shadowKey.shadow.mapSize.set(2048, 2048);
+    shadowKey.shadow.camera.left = -7;
+    shadowKey.shadow.camera.right = 7;
+    shadowKey.shadow.camera.top = 7;
+    shadowKey.shadow.camera.bottom = -7;
+    shadowKey.shadow.bias = -0.00035;
+    shadowKey.shadow.normalBias = 0.025;
+    this.scene.add(shadowKey);
+
+    this.platformMaterial = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: {
+        platformColor: { value: new THREE.Color(initialTheme.platformColor) },
+        platformOpacity: { value: initialTheme.platformOpacity },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 platformColor;
+        uniform float platformOpacity;
+        varying vec2 vUv;
+        void main() {
+          float radius = length((vUv - 0.5) * 2.0);
+          float alpha = smoothstep(1.0, 0.56, radius) * platformOpacity;
+          gl_FragColor = vec4(platformColor, alpha);
+        }
+      `,
+    });
+    const platform = new THREE.Mesh(
+      new THREE.CircleGeometry(7.2, 96),
+      this.platformMaterial,
     );
-    floor.name = 'showroom_floor';
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = 0.02;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
+    platform.name = 'showroom_platform';
+    platform.rotation.x = -Math.PI / 2;
+    platform.position.y = -0.025;
+    this.scene.add(platform);
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(3.7, 3.75, 128),
-      new THREE.MeshBasicMaterial({ color: 0x46e7ff, transparent: true, opacity: 0.28, side: THREE.DoubleSide }),
+    this.contactShadowMaterial = new THREE.ShadowMaterial({
+      color: initialTheme.shadowColor,
+      opacity: initialTheme.shadowOpacity,
+    });
+    const contactShadow = new THREE.Mesh(
+      new THREE.CircleGeometry(7.15, 96),
+      this.contactShadowMaterial,
     );
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.035;
-    this.scene.add(ring);
+    contactShadow.name = 'showroom_contact_shadow';
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = -0.018;
+    contactShadow.receiveShadow = true;
+    this.scene.add(contactShadow);
+    this.applySceneTheme();
+  }
 
-    const grid = new THREE.GridHelper(15, 30, 0x12364a, 0x0b2432);
-    grid.position.y = 0.025;
-    this.scene.add(grid);
+  private applySceneTheme(): void {
+    const theme = SCENE_THEME_CONFIG[this.visualTheme];
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(theme.fogColor);
+      this.scene.fog.density = theme.fogDensity;
+    }
+    this.platformMaterial?.uniforms.platformColor.value.setHex(theme.platformColor);
+    if (this.platformMaterial) this.platformMaterial.uniforms.platformOpacity.value = theme.platformOpacity;
+    this.contactShadowMaterial?.color.setHex(theme.shadowColor);
+    if (this.contactShadowMaterial) this.contactShadowMaterial.opacity = theme.shadowOpacity;
   }
 
   private async loadModel(loader: GLTFLoader, url: string, runtimeName: string): Promise<THREE.Object3D> {
@@ -237,6 +348,7 @@ export class VehicleScene {
   }
 
   private prepareModel(vehicle: THREE.Object3D): void {
+    this.refineDisplayMaterials(vehicle);
     vehicle.traverse((object) => {
       if (object instanceof THREE.Mesh) {
         object.castShadow = true;
@@ -246,6 +358,33 @@ export class VehicleScene {
     this.modelRoot.add(vehicle);
     this.normalizeAndFrameModel(vehicle);
     this.logModelDiagnostics(vehicle);
+  }
+
+  private refineDisplayMaterials(vehicle: THREE.Object3D): void {
+    const materials = new Set<THREE.Material>();
+    vehicle.traverse((object) => {
+      if (!(object instanceof THREE.Mesh)) return;
+      const objectMaterials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of objectMaterials) materials.add(material);
+    });
+
+    for (const material of materials) {
+      if (!(material instanceof THREE.MeshStandardMaterial)) continue;
+
+      if (material.name === 'Glass' && material instanceof THREE.MeshPhysicalMaterial) {
+        material.envMapIntensity = 0.62;
+      } else if (material.name.startsWith('Paint')) {
+        material.roughness = Math.max(material.roughness, 0.28);
+        material.envMapIntensity = 0.58;
+        if (material instanceof THREE.MeshPhysicalMaterial) {
+          material.clearcoatRoughness = Math.max(material.clearcoatRoughness, 0.1);
+        }
+      } else if (material.name.startsWith('Tire')) {
+        material.envMapIntensity = 0.24;
+      }
+
+      material.needsUpdate = true;
+    }
   }
 
   private normalizeAndFrameModel(vehicle: THREE.Object3D): void {
@@ -274,11 +413,13 @@ export class VehicleScene {
     const center = bounds.getCenter(new THREE.Vector3());
     const sphere = bounds.getBoundingSphere(new THREE.Sphere());
     const verticalFov = THREE.MathUtils.degToRad(this.camera.fov);
-    const fitDistance = (sphere.radius / Math.sin(verticalFov / 2)) * 1.08;
-    const viewDirection = new THREE.Vector3(1, 0.46, 1).normalize();
+    const fitDistance = (sphere.radius / Math.sin(verticalFov / 2)) * 0.94;
+    const viewDirection = new THREE.Vector3(1, 0.32, 1).normalize();
 
-    this.controls.target.copy(center);
-    this.camera.position.copy(center).addScaledVector(viewDirection, fitDistance);
+    const target = center.clone();
+    target.y *= 0.9;
+    this.controls.target.copy(target);
+    this.camera.position.copy(target).addScaledVector(viewDirection, fitDistance);
     this.camera.near = Math.max(0.05, fitDistance / 100);
     this.camera.far = fitDistance + sphere.radius * 12;
     this.camera.updateProjectionMatrix();

@@ -1,0 +1,12 @@
+PAV Studio 03 HDRI
+
+Asset page: https://polyhaven.com/a/pav_studio_03
+Source: Poly Haven official CDN
+Author: Grzegorz Wronkowski
+Downloaded: 2026-08-30
+License: CC0 1.0 Universal
+License details: https://polyhaven.com/license
+
+Permitted use includes commercial and non-commercial use, modification,
+demonstration, copying, and redistribution with this project. Attribution is
+not required by CC0; source information is retained here for traceability.
